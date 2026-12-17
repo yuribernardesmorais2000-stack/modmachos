@@ -1,0 +1,25 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: |
+          unzip -oq mod_machos_v2_1.20.1.zip
+          curl -fLo mdk.zip https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-mdk.zip
+          unzip -q mdk.zip -d mdk
+          rm -rf mdk/src/main/java/com/example
+          cp -r src/main/java/. mdk/src/main/java/
+          sed -i 's/^mod_id=.*/mod_id=machos/' mdk/gradle.properties
+          cd mdk
+          chmod +x gradlew
+          ./gradlew build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-machos
+          path: mdk/build/libs/*.jar
