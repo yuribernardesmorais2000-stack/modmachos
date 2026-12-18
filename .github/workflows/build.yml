@@ -1,0 +1,223 @@
+
+name: Build Beastoria
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compilar Beastoria
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip zip
+
+      - name: Extrair e localizar Beastoria
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p extracted
+
+          if [ -f "beastoria-minecraft-1.20.1.zip" ]; then
+            echo "Extraindo ZIP do Beastoria..."
+            unzip -oq beastoria-minecraft-1.20.1.zip -d extracted
+            SEARCH_DIR="$GITHUB_WORKSPACE/extracted"
+          elif [ -d "src/main/java/com/beastoria" ]; then
+            echo "Projeto enviado com pastas extraidas."
+            SEARCH_DIR="$GITHUB_WORKSPACE"
+          else
+            echo "ERRO: ZIP ou codigo-fonte nao encontrado."
+            exit 1
+          fi
+
+          FOUND=$(find "$SEARCH_DIR" -type d -path "*/src/main/java/com/beastoria" -print -quit)
+
+          if [ -z "$FOUND" ]; then
+            echo "ERRO: pasta src/main/java/com/beastoria nao encontrada."
+            find "$SEARCH_DIR" -maxdepth 5 -type d
+            exit 1
+          fi
+
+          PROJECT_DIR="$FOUND"
+
+          for i in 1 2 3 4 5; do
+            PROJECT_DIR="$(dirname "$PROJECT_DIR")"
+          done
+
+          if [ ! -f "$PROJECT_DIR/src/main/java/com/beastoria/Beastoria.java" ]; then
+            echo "ERRO: arquivo principal Beastoria.java nao encontrado."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Projeto localizado:"
+          echo "$PROJECT_DIR"
+
+          echo "Arquivos encontrados:"
+          find "$PROJECT_DIR/src" -type f
+
+      - name: Baixar MDK oficial do Forge
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fL \
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-mdk.zip" \
+            -o forge-mdk.zip
+
+          mkdir -p mdk
+          unzip -oq forge-mdk.zip -d mdk
+
+          if [ ! -f "mdk/build.gradle" ]; then
+            echo "ERRO: build.gradle do MDK nao encontrado."
+            exit 1
+          fi
+
+          if [ ! -f "mdk/gradlew" ]; then
+            echo "ERRO: Gradle Wrapper do MDK nao encontrado."
+            exit 1
+          fi
+
+      - name: Instalar codigo e recursos do Beastoria
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          rm -rf mdk/src/main/java/com/example
+
+          mkdir -p mdk/src/main/java
+          mkdir -p mdk/src/main/resources
+          mkdir -p mdk/src/test/java
+
+          cp -a "$PROJECT_DIR/src/main/java/." mdk/src/main/java/
+
+          if [ -d "$PROJECT_DIR/src/main/resources" ]; then
+            cp -a "$PROJECT_DIR/src/main/resources/." mdk/src/main/resources/
+          fi
+
+          if [ -d "$PROJECT_DIR/src/test" ]; then
+            cp -a "$PROJECT_DIR/src/test/." mdk/src/test/
+          fi
+
+          echo "Codigo e recursos copiados."
+
+      - name: Configurar identificacao do mod
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="mdk/gradle.properties"
+
+          if [ ! -f "$FILE" ]; then
+            echo "ERRO: gradle.properties nao encontrado no MDK."
+            exit 1
+          fi
+
+          set_property() {
+            KEY="$1"
+            VALUE="$2"
+
+            if grep -q "^${KEY}=" "$FILE"; then
+              sed -i "s|^${KEY}=.*|${KEY}=${VALUE}|" "$FILE"
+            else
+              echo "${KEY}=${VALUE}" >> "$FILE"
+            fi
+          }
+
+          set_property mod_id beastoria
+          set_property mod_name Beastoria
+          set_property mod_version 0.1.0
+          set_property mod_group_id com.beastoria
+          set_property mod_authors Beastoria
+          set_property mod_description "Ecossistema de criaturas para Minecraft."
+
+          echo "Identificacao configurada."
+
+      - name: Configurar testes JUnit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat >> mdk/build.gradle <<'EOF'
+
+          dependencies {
+              testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+          }
+
+          tasks.named('test', Test).configure {
+              useJUnitPlatform()
+          }
+          EOF
+
+      - name: Validar estrutura final
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f mdk/gradlew
+          test -f mdk/build.gradle
+          test -f mdk/gradle.properties
+          test -f mdk/src/main/java/com/beastoria/Beastoria.java
+
+          echo "Estrutura pronta para compilacao."
+
+      - name: Compilar e executar testes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd mdk
+          chmod +x gradlew
+
+          ./gradlew --no-daemon clean build
+
+      - name: Verificar JAR gerado
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Arquivos JAR gerados:"
+
+          find mdk/build/libs -maxdepth 1 -type f -name "*.jar" -print
+
+          if ! find mdk/build/libs -maxdepth 1 -type f -name "*.jar" | grep -q .; then
+            echo "ERRO: nenhum JAR foi gerado."
+            exit 1
+          fi
+
+      - name: Enviar JAR do Beastoria
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beastoria-minecraft-1.20.1
+          path: mdk/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Enviar relatorios de testes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beastoria-relatorios
+          path: |
+            mdk/build/reports/tests/
+            mdk/build/test-results/
+          if-no-files-found: warn
