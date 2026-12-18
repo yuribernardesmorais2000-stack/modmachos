@@ -1,0 +1,77 @@
+name: Build Beastoria
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Localizar o projeto (ZIP ou pastas ja extraidas)
+        shell: bash
+        run: |
+          if [ -d "src/main/java/com/beastoria" ]; then
+            echo "PROJECT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          elif [ -f "beastoria-minecraft-1.20.1.zip" ]; then
+            mkdir -p extracted
+            unzip -oq beastoria-minecraft-1.20.1.zip -d extracted
+            FOUND=$(find extracted -type d -path "*src/main/java/com/beastoria" | head -n 1)
+            if [ -z "$FOUND" ]; then echo "Projeto nao encontrado dentro do ZIP."; exit 1; fi
+            echo "PROJECT_DIR=$(cd "$FOUND/../../../../../.." && pwd)" >> "$GITHUB_ENV"
+          else
+            echo "Nem pastas src/ nem beastoria-minecraft-1.20.1.zip foram encontrados."; exit 1
+          fi
+
+      - name: Montar projeto Forge (MDK oficial 1.20.1-47.3.0 + codigo do Beastoria)
+        shell: bash
+        run: |
+          set -e
+          curl -fLo mdk.zip https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-mdk.zip
+          unzip -q mdk.zip -d mdk
+          rm -rf mdk/src/main/java/com/example
+          mkdir -p mdk/src/main/resources mdk/src/test
+          cp -r "$PROJECT_DIR/src/main/java/." mdk/src/main/java/
+          cp -r "$PROJECT_DIR/src/main/resources/." mdk/src/main/resources/
+          cp -r "$PROJECT_DIR/src/test/." mdk/src/test/
+          sed -i 's/^mod_id=.*/mod_id=beastoria/' mdk/gradle.properties
+          sed -i 's/^mod_name=.*/mod_name=Beastoria/' mdk/gradle.properties
+          sed -i 's/^mod_version=.*/mod_version=0.1.0/' mdk/gradle.properties
+          printf '\ndependencies { testImplementation "org.junit.jupiter:junit-jupiter:5.10.2" }\ntest { useJUnitPlatform() }\n' >> mdk/build.gradle
+
+      - name: Compilar e testar
+        shell: bash
+        run: |
+          cd mdk
+          chmod +x gradlew
+          ./gradlew build
+
+      - name: Enviar JAR
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beastoria-1.20.1
+          path: mdk/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Enviar relatorios de testes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beastoria-relatorios
+          path: |
+            mdk/build/reports/tests/
+            mdk/build/test-results/
+          if-no-files-found: warn
